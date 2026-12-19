@@ -23,8 +23,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -64,9 +66,12 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
-const val APP_VERSION = "0.1.0"
+const val APP_VERSION = "1.0"
 const val GITHUB_URL = "https://github.com/mszabi22/android.Monitor"
 
 class MainActivity : ComponentActivity() {
@@ -109,6 +114,7 @@ fun App(vm: MainViewModel) {
             NavigationBar {
                 val tabs = listOf(
                     "Keresés" to Icons.Default.Search,
+                    "Scan" to Icons.Default.Refresh,
                     "Eszközök" to Icons.Default.Menu,
                     "Beállítások" to Icons.Default.Settings
                 )
@@ -126,7 +132,8 @@ fun App(vm: MainViewModel) {
         Box(Modifier.padding(pad).statusBarsPadding()) {
             when (tab) {
                 0 -> SearchScreen(vm)
-                1 -> DevicesScreen(vm)
+                1 -> ScanScreen(vm) { tab = 0 }
+                2 -> DevicesScreen(vm)
                 else -> SettingsScreen(vm)
             }
         }
@@ -137,7 +144,6 @@ fun App(vm: MainViewModel) {
 
 @Composable
 fun SearchScreen(vm: MainViewModel) {
-    val groups = vm.allGroups()
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -146,14 +152,14 @@ fun SearchScreen(vm: MainViewModel) {
         item {
             OutlinedTextField(
                 value = vm.user, onValueChange = { vm.user = it },
-                label = { Text("Admin felhasználónév") }, singleLine = true,
+                label = { Text("Közös admin felhasználónév") }, singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
         }
         item {
             OutlinedTextField(
                 value = vm.pass, onValueChange = { vm.pass = it },
-                label = { Text("Jelszó") }, singleLine = true,
+                label = { Text("Közös jelszó") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 modifier = Modifier.fillMaxWidth()
@@ -173,31 +179,7 @@ fun SearchScreen(vm: MainViewModel) {
                 modifier = Modifier.fillMaxWidth()
             )
         }
-        if (groups.size > 1) {
-            item {
-                Text("Telephely", fontWeight = FontWeight.Medium)
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = vm.selectedGroups.isEmpty(),
-                        onClick = { vm.selectedGroups = emptySet() },
-                        label = { Text("Mind") }
-                    )
-                    groups.forEach { g ->
-                        FilterChip(
-                            selected = g in vm.selectedGroups,
-                            onClick = {
-                                vm.selectedGroups =
-                                    if (g in vm.selectedGroups) vm.selectedGroups - g else vm.selectedGroups + g
-                            },
-                            label = { Text(g) }
-                        )
-                    }
-                }
-            }
-        }
+        item { GroupChips(vm) }
         item {
             Button(onClick = { vm.search() }, enabled = !vm.searching, modifier = Modifier.fillMaxWidth()) {
                 val (d, t) = vm.progress
@@ -208,6 +190,128 @@ fun SearchScreen(vm: MainViewModel) {
             item { Text(e, color = MaterialTheme.colorScheme.error) }
         }
         resultItems(vm)
+        historyItems(vm)
+    }
+}
+
+fun fmtTime(t: Long): String = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(t))
+
+@Composable
+fun GroupChips(vm: MainViewModel) {
+    val groups = vm.allGroups()
+    if (groups.size <= 1) return
+    Column {
+        Text("Telephely", fontWeight = FontWeight.Medium)
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = vm.selectedGroups.isEmpty(),
+                onClick = { vm.selectedGroups = emptySet() },
+                label = { Text("Mind") }
+            )
+            groups.forEach { g ->
+                FilterChip(
+                    selected = g in vm.selectedGroups,
+                    onClick = {
+                        vm.selectedGroups =
+                            if (g in vm.selectedGroups) vm.selectedGroups - g else vm.selectedGroups + g
+                    },
+                    label = { Text(g) }
+                )
+            }
+        }
+    }
+}
+
+private fun LazyListScope.historyItems(vm: MainViewModel) {
+    if (vm.history.isEmpty()) return
+    item {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Előzmények", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            TextButton(onClick = { vm.clearHistory() }) { Text("Mind törlése") }
+        }
+    }
+    items(vm.history, key = { it.id }) { h ->
+        Card(Modifier.fillMaxWidth().clickable { vm.macInput = MacUtil.pretty(h.mac) }) {
+            Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                    Text(MacUtil.pretty(h.mac), fontWeight = FontWeight.Medium)
+                    Text(
+                        fmtTime(h.time) + " • " + h.summary,
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = { vm.deleteHistory(h.id) }) { Icon(Icons.Default.Close, "Törlés") }
+            }
+        }
+    }
+}
+
+// ======================= SCAN =======================
+
+@Composable
+fun ScanScreen(vm: MainViewModel, onPick: () -> Unit) {
+    val hosts = vm.scanHosts
+    val q = vm.scanFilter.trim().lowercase()
+    val qm = q.filter { it.isLetterOrDigit() }
+    val shown = hosts?.filter {
+        q.isEmpty() ||
+            (qm.isNotEmpty() && it.mac.lowercase().contains(qm)) ||
+            it.ip.contains(q) || it.name.lowercase().contains(q) || it.location.lowercase().contains(q)
+    }
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        item { Text("Scan", fontSize = 22.sp, fontWeight = FontWeight.Bold) }
+        item {
+            Text(
+                "A mentett switchek MAC tábláiban látszó (online) eszközöket listázza. Az IP címet és a nevet a " +
+                    "RouterOS ARP/DHCP tábláiból veszi, ha van ilyen eszköz a listában (pl. a router). " +
+                    "A bejelentkezés a Keresés fülön megadott közös adatokkal, vagy eszközönként egyedileg történik.",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        item { GroupChips(vm) }
+        item {
+            Button(onClick = { vm.scan() }, enabled = !vm.scanning, modifier = Modifier.fillMaxWidth()) {
+                val (d, t) = vm.scanProgress
+                Text(if (vm.scanning) "Lekérdezés… $d/$t" else "Online eszközök listázása")
+            }
+        }
+        vm.scanError?.let { e -> item { Text(e, color = MaterialTheme.colorScheme.error) } }
+        if (hosts != null) {
+            item {
+                OutlinedTextField(
+                    value = vm.scanFilter, onValueChange = { vm.scanFilter = it },
+                    label = { Text("Szűrés (név, IP, MAC, hely)") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            item {
+                Text(
+                    "${shown?.size ?: 0} / ${hosts.size} eszköz • ${fmtTime(vm.scanTime)} • Koppints egy sorra: a MAC a keresőmezőbe kerül",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            items(shown.orEmpty(), key = { it.mac }) { h ->
+                Card(Modifier.fillMaxWidth().clickable { vm.pickMac(h.mac); onPick() }) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(h.name.ifBlank { "(ismeretlen név)" }, fontWeight = FontWeight.Medium)
+                        Text(
+                            listOf(h.ip.ifBlank { "nincs IP" }, MacUtil.pretty(h.mac)).joinToString(" • "),
+                            fontSize = 13.sp
+                        )
+                        Text(
+                            h.location, fontSize = 12.sp,
+                            color = if (h.endpoint) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -305,7 +409,7 @@ fun DevicesScreen(vm: MainViewModel) {
                             Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
                                 Text(d.name, fontWeight = FontWeight.Medium)
                                 Text(
-                                    listOf(d.ip, d.type.label, d.model).filter { it.isNotBlank() }.joinToString(" • "),
+                                    (listOf(d.ip, d.type.label, d.model) + (if (d.ownCreds) listOf("egyedi jelszó") else emptyList())).filter { it.isNotBlank() }.joinToString(" • "),
                                     fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
@@ -317,11 +421,12 @@ fun DevicesScreen(vm: MainViewModel) {
         }
     }
 
+    val initPass = remember(editing) { editing?.let { if (it.ownCreds) vm.devicePassword(it.id) else "" } ?: "" }
     if (showNew || editing != null) {
         DeviceDialog(
-            init = editing, groups = vm.allGroups(),
+            init = editing, groups = vm.allGroups(), initPass = initPass,
             onDismiss = { showNew = false; editing = null },
-            onSave = { vm.saveDevice(it); showNew = false; editing = null }
+            onSave = { d, pw -> vm.saveDevice(d, pw); showNew = false; editing = null }
         )
     }
     if (showGroups) GroupsDialog(vm) { showGroups = false }
@@ -332,12 +437,15 @@ fun DevicesScreen(vm: MainViewModel) {
 }
 
 @Composable
-fun DeviceDialog(init: Device?, groups: List<String>, onDismiss: () -> Unit, onSave: (Device) -> Unit) {
+fun DeviceDialog(init: Device?, groups: List<String>, initPass: String, onDismiss: () -> Unit, onSave: (Device, String) -> Unit) {
     var name by remember { mutableStateOf(init?.name ?: "") }
     var ip by remember { mutableStateOf(init?.ip ?: "") }
     var type by remember { mutableStateOf(init?.type ?: DeviceType.AUTO) }
     var group by remember { mutableStateOf(init?.group ?: DEFAULT_GROUP) }
     var mac by remember { mutableStateOf(init?.mac?.let { MacUtil.pretty(it) } ?: "") }
+    var own by remember { mutableStateOf(init?.ownCreds ?: false) }
+    var duser by remember { mutableStateOf(init?.user ?: "") }
+    var dpass by remember { mutableStateOf(initPass) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (init == null) "Új eszköz" else "Eszköz szerkesztése") },
@@ -346,6 +454,18 @@ fun DeviceDialog(init: Device?, groups: List<String>, onDismiss: () -> Unit, onS
                 OutlinedTextField(name, { name = it }, label = { Text("Név (üres = a switch neve)") }, singleLine = true)
                 OutlinedTextField(ip, { ip = it }, label = { Text("IP cím") }, singleLine = true)
                 OutlinedTextField(mac, { mac = it }, label = { Text("Saját MAC (opcionális)") }, singleLine = true)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = own, onCheckedChange = { own = it })
+                    Text("Egyedi bejelentkezés ennél a switchnél")
+                }
+                if (own) {
+                    OutlinedTextField(duser, { duser = it }, label = { Text("Felhasználónév") }, singleLine = true)
+                    OutlinedTextField(
+                        dpass, { dpass = it }, label = { Text("Jelszó (titkosítva tárolva)") }, singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                    )
+                }
                 Text("Típus", fontWeight = FontWeight.Medium)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DeviceType.values().forEach { t ->
@@ -363,7 +483,7 @@ fun DeviceDialog(init: Device?, groups: List<String>, onDismiss: () -> Unit, onS
         },
         confirmButton = {
             TextButton(
-                enabled = ip.isNotBlank(),
+                enabled = ip.isNotBlank() && (!own || duser.isNotBlank()),
                 onClick = {
                     onSave(
                         Device(
@@ -373,8 +493,11 @@ fun DeviceDialog(init: Device?, groups: List<String>, onDismiss: () -> Unit, onS
                             type = type,
                             group = group.trim().ifBlank { DEFAULT_GROUP },
                             mac = MacUtil.normalize(mac) ?: "",
-                            model = init?.model ?: ""
-                        )
+                            model = init?.model ?: "",
+                            ownCreds = own,
+                            user = if (own) duser.trim() else ""
+                        ),
+                        dpass
                     )
                 }
             ) { Text("Mentés") }
@@ -544,14 +667,14 @@ fun SettingsScreen(vm: MainViewModel) {
                 OutlinedButton(onClick = { exportLauncher.launch("android-monitor.json") }) { Text("Exportálás") }
                 OutlinedButton(onClick = { importLauncher.launch(arrayOf("application/json", "*/*")) }) { Text("Importálás") }
             }
-            Text("Jelszó nem kerül az exportba; importálás után add meg újra.", fontSize = 12.sp)
+            Text("Jelszó nem kerül az exportba (a fájl az asztali verzióval is kompatibilis); importálás után add meg újra.", fontSize = 12.sp)
         }
         item { HorizontalDivider() }
         item { Text("Névjegy", fontWeight = FontWeight.Bold) }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("android.Monitor $APP_VERSION")
-                Text("Mikrotik switch MAC-kereső (RouterOS API + SwOS). Licenc: GPL-3.0", fontSize = 13.sp)
+                Text("Mikrotik switch MAC-kereső és hálózati scan (RouterOS API + SwOS). Licenc: GPL-3.0", fontSize = 13.sp)
                 TextButton(onClick = { uri.openUri(GITHUB_URL) }) { Text("GitHub") }
             }
         }

@@ -1,0 +1,23 @@
+#!/bin/sh
+# android.Monitor AppRun – a rendszer Python 3 + GTK3 (PyGObject) csomagjait használja.
+HERE="$(dirname "$(readlink -f "$0")")"
+APPDIR_SRC="$HERE/usr/share/android.Monitor"
+
+# a gyakori, ártalmatlan "colorreload-gtk-module" figyelmeztetés elkerülése
+if [ -n "${GTK_MODULES:-}" ]; then
+    GTK_MODULES="$(printf '%s' "$GTK_MODULES" | sed 's/colorreload-gtk-module//g; s/::*/:/g; s/^://; s/:$//')"
+    export GTK_MODULES
+fi
+export PYTHONDONTWRITEBYTECODE=1
+unset PYTHONHOME PYTHONPATH
+
+if ! python3 -c "import gi; gi.require_version('Gtk','3.0'); from gi.repository import Gtk" >/dev/null 2>&1; then
+    MSG="Az android.Monitor futtatásához kell a Python 3 GTK3 kötése.
+Debian/Ubuntu: sudo apt install python3-gi gir1.2-gtk-3.0
+Fedora: sudo dnf install python3-gobject gtk3"
+    echo "$MSG" >&2
+    if command -v zenity >/dev/null 2>&1; then zenity --error --no-markup --title="android.Monitor" --text="$MSG" 2>/dev/null
+    elif command -v xmessage >/dev/null 2>&1; then xmessage -center "$MSG" 2>/dev/null; fi
+    exit 1
+fi
+exec python3 "$APPDIR_SRC/monitor_gtk.py" "$@"

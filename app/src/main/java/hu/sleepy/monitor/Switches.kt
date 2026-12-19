@@ -157,7 +157,28 @@ object Switches {
                     if (tt.isNotEmpty()) nbrPorts[tt] = who
                 }
             }
-            return Snapshot(identity, own, entries, labels, nbrPorts)
+
+            val arp = runCatching {
+                api.command("/ip/arp/print", "=.proplist=address,mac-address,comment")
+            }.getOrDefault(emptyList())
+            val leases = runCatching {
+                api.command("/ip/dhcp-server/lease/print", "=.proplist=address,mac-address,host-name,comment")
+            }.getOrDefault(emptyList())
+
+            val info = HashMap<String, NetInfo>()
+            fun put(macRaw: String?, ip: String?, name: String?) {
+                val mac = MacUtil.normalize(macRaw.orEmpty()) ?: return
+                val old = info[mac] ?: NetInfo()
+                info[mac] = NetInfo(old.ip.ifBlank { ip.orEmpty() }, old.name.ifBlank { name.orEmpty() })
+            }
+            leases.forEach { put(it["mac-address"], it["address"], it["host-name"]?.ifBlank { null } ?: it["comment"]) }
+            arp.forEach { put(it["mac-address"], it["address"], it["comment"]) }
+            nbrs.forEach { n ->
+                val ip = (n["address4"] ?: n["address"]).orEmpty().split(',')
+                    .firstOrNull { it.contains('.') && !it.contains(':') }
+                put(n["mac-address"], ip, n["identity"])
+            }
+            return Snapshot(identity, own, entries, labels, nbrPorts, null, info)
         }
     }
 
@@ -220,33 +241,65 @@ object Switches {
     }
 }
 
+/** Egy switch MAC tábla-bejegyzéseinek besorolása: végpont vagy uplink/trönk. */
+class Classifier(private val snap: Snapshot, known: Set<String>, private val threshold: Int) {
+    private val byPort = snap.entries.filter { !it.local }.groupBy { it.port }
+    private val otherSwitchMacs = known - snap.ownMacs
+
+    fun countOnPort(port: String): Int = byPort[port]?.size ?: 0
+
+    fun reasons(e: HostEntry): List<String> {
+        val r = ArrayList<String>()
+        snap.neighborPorts[e.port]?.let { r += "szomszéd eszköz: $it" }
+        val onPort = byPort[e.port].orEmpty()
+        if (onPort.any { it.mac in otherSwitchMacs }) r += "a porton másik switch MAC címe is látszik"
+        if (onPort.size >= threshold) r += "${onPort.size} MAC cím a porton"
+        return r
+    }
+}
+
+data class ScanOutcome(val hosts: List<NetHost>, val errors: Int, val total: Int)
+
 object Searcher {
 
-    suspend fun search(
+    /** eszköz-azonosító -> (felhasználó, jelszó) */
+    suspend fun collect(
         devices: List<Device>,
-        mac: String,
-        user: String,
-        pass: String,
+        creds: Map<String, Pair<String, String>>,
         s: AppSettings,
         onProgress: (done: Int, total: Int) -> Unit
-    ): List<DeviceResult> = coroutineScope {
+    ): List<Pair<Device, Result<Snapshot>>> = coroutineScope {
         val sem = Semaphore(6)
         val done = AtomicInteger(0)
-        val snaps = devices.map { d ->
+        devices.map { d ->
             async(Dispatchers.IO) {
                 sem.withPermit {
-                    val r = runCatching { Switches.snapshot(d, user, pass, s) }
+                    val (u, p) = creds[d.id] ?: ("" to "")
+                    val r = runCatching { Switches.snapshot(d, u, p, s) }
                     onProgress(done.incrementAndGet(), devices.size)
                     d to r
                 }
             }
         }.awaitAll()
+    }
 
+    private fun knownMacs(devices: List<Device>, snaps: List<Pair<Device, Result<Snapshot>>>): Set<String> {
         val known = HashSet<String>()
         devices.forEach { if (it.mac.isNotBlank()) known += it.mac }
         snaps.forEach { (_, r) -> r.getOrNull()?.let { known += it.ownMacs } }
+        return known
+    }
 
-        snaps.map { (d, r) ->
+    suspend fun search(
+        devices: List<Device>,
+        mac: String,
+        creds: Map<String, Pair<String, String>>,
+        s: AppSettings,
+        onProgress: (done: Int, total: Int) -> Unit
+    ): List<DeviceResult> {
+        val snaps = collect(devices, creds, s, onProgress)
+        val known = knownMacs(devices, snaps)
+        return snaps.map { (d, r) ->
             r.fold(
                 onSuccess = { evaluate(d, it, mac, known, s.uplinkThreshold) },
                 onFailure = { DeviceResult(d, emptyList(), friendly(it), null, null, 0) }
@@ -254,24 +307,64 @@ object Searcher {
         }
     }
 
+    /** Az online eszközök listája: minden, ami a switchek MAC tábláiban szerepel (a switchek saját címei nélkül). */
+    suspend fun scan(
+        devices: List<Device>,
+        creds: Map<String, Pair<String, String>>,
+        s: AppSettings,
+        onProgress: (done: Int, total: Int) -> Unit
+    ): ScanOutcome {
+        val snaps = collect(devices, creds, s, onProgress)
+        val known = knownMacs(devices, snaps)
+
+        val info = HashMap<String, NetInfo>()
+        snaps.forEach { (_, r) ->
+            r.getOrNull()?.netInfo?.forEach { (m, n) ->
+                val o = info[m] ?: NetInfo()
+                info[m] = NetInfo(o.ip.ifBlank { n.ip }, o.name.ifBlank { n.name })
+            }
+        }
+
+        class Cand(val label: String, val uplink: Boolean)
+
+        val best = LinkedHashMap<String, Cand>()
+        for ((d, r) in snaps) {
+            val snap = r.getOrNull() ?: continue
+            val cl = Classifier(snap, known, s.uplinkThreshold)
+            for (e in snap.entries) {
+                if (e.local || e.mac in known) continue
+                val up = cl.reasons(e).isNotEmpty()
+                val label = snap.identity.ifBlank { d.name } + " – " + (snap.portLabels[e.port] ?: e.port) +
+                    (if (e.vlan.isNotBlank()) ", VLAN ${e.vlan}" else "")
+                val old = best[e.mac]
+                if (old == null || (old.uplink && !up)) best[e.mac] = Cand(label, up)
+            }
+        }
+        fun ipKey(ip: String): Long {
+            val p = ip.split('.').mapNotNull { it.toIntOrNull() }
+            if (p.size != 4) return Long.MAX_VALUE
+            return p.fold(0L) { acc, v -> (acc shl 8) or v.toLong() }
+        }
+        val hosts = best.map { (mac, c) ->
+            val n = info[mac] ?: NetInfo()
+            NetHost(mac, n.ip, n.name, if (c.uplink) "csak uplinken: ${c.label}" else c.label, !c.uplink)
+        }.sortedWith(compareBy({ ipKey(it.ip) }, { it.mac }))
+        return ScanOutcome(hosts, snaps.count { it.second.isFailure }, snaps.size)
+    }
+
     private fun evaluate(d: Device, snap: Snapshot, target: String, known: Set<String>, threshold: Int): DeviceResult {
-        val byPort = snap.entries.filter { !it.local }.groupBy { it.port }
-        val otherSwitchMacs = known - snap.ownMacs
+        val cl = Classifier(snap, known, threshold)
         val hits = snap.entries.filter { it.mac == target }.map { e ->
             if (e.local) {
                 return@map Hit("saját cím", e.vlan, 0, uplink = false, self = true, reasons = emptyList())
             }
-            val reasons = ArrayList<String>()
-            snap.neighborPorts[e.port]?.let { reasons += "szomszéd eszköz: $it" }
-            val onPort = byPort[e.port].orEmpty()
-            if (onPort.any { it.mac in otherSwitchMacs }) reasons += "a porton másik switch MAC címe is látszik"
-            if (onPort.size >= threshold) reasons += "${onPort.size} MAC cím a porton"
-            Hit(snap.portLabels[e.port] ?: e.port, e.vlan, onPort.size, reasons.isNotEmpty(), false, reasons)
+            val reasons = cl.reasons(e)
+            Hit(snap.portLabels[e.port] ?: e.port, e.vlan, cl.countOnPort(e.port), reasons.isNotEmpty(), false, reasons)
         }.sortedBy { it.uplink }
         return DeviceResult(d, hits, null, snap.identity, snap.raw, snap.entries.size)
     }
 
-    private fun friendly(e: Throwable): String = when (e) {
+    fun friendly(e: Throwable): String = when (e) {
         is SocketTimeoutException -> "Időtúllépés – az eszköz nem elérhető (VPN?)"
         is ConnectException -> "Kapcsolat elutasítva – a szolgáltatás nincs engedélyezve vagy tűzfal tiltja"
         is NoRouteToHostException -> "Nincs útvonal az eszközhöz (VPN?)"

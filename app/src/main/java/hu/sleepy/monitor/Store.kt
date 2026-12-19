@@ -60,7 +60,32 @@ class Store(private val ctx: Context) {
     }
 
     fun clearCreds() {
-        runCatching { secure.edit().clear().apply() }
+        runCatching { secure.edit().remove("user").remove("pass").apply() }
+    }
+
+    // ---- switchenkénti egyedi jelszó ----
+
+    fun devicePass(id: String): String = runCatching { secure.getString("pw_$id", "") }.getOrNull().orEmpty()
+
+    fun saveDevicePass(id: String, pass: String) {
+        runCatching { secure.edit().putString("pw_$id", pass).apply() }
+    }
+
+    fun deleteDevicePass(id: String) {
+        runCatching { secure.edit().remove("pw_$id").apply() }
+    }
+
+    // ---- keresési előzmények ----
+
+    fun loadHistory(): List<HistoryItem> = runCatching {
+        val arr = JSONArray(prefs.getString("history", "[]"))
+        (0 until arr.length()).map { HistoryItem.fromJson(arr.getJSONObject(it)) }
+    }.getOrDefault(emptyList())
+
+    fun saveHistory(list: List<HistoryItem>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString("history", arr.toString()).apply()
     }
 
     // ---- export / import (jelszó nélkül) ----

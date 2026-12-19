@@ -13,6 +13,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
+const val MAX_HISTORY = 50
+
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val store = Store(app)
@@ -23,8 +25,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var settings by mutableStateOf(store.loadSettings())
         private set
+    var history by mutableStateOf(store.loadHistory())
+        private set
 
-    // bejelentkezési adatok (közösek az egész hálózaton)
+    // közös bejelentkezési adatok (azok a switchek használják, amelyeknél nincs egyedi jelszó)
     var user by mutableStateOf("admin")
     var pass by mutableStateOf("")
     var remember by mutableStateOf(false)
@@ -41,6 +45,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var searchError by mutableStateOf<String?>(null)
         private set
     var searchedMac by mutableStateOf("")
+        private set
+
+    // scan
+    var scanning by mutableStateOf(false)
+        private set
+    var scanProgress by mutableStateOf(0 to 0)
+        private set
+    var scanHosts by mutableStateOf<List<NetHost>?>(null)
+        private set
+    var scanError by mutableStateOf<String?>(null)
+        private set
+    var scanFilter by mutableStateOf("")
+    var scanTime by mutableStateOf(0L)
         private set
 
     // felderítés
@@ -61,18 +78,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun allGroups(): List<String> =
         (listOf(DEFAULT_GROUP) + groups + devices.map { it.group }).distinct()
 
-    private fun toast(msg: String) = Toast.makeText(getApplication(), msg, Toast.LENGTH_LONG).show()
+    private fun toast(msg: String) =
+        Toast.makeText(getApplication<Application>(), msg, Toast.LENGTH_LONG).show()
 
     // ---------- eszközök / csoportok ----------
 
-    fun saveDevice(d: Device) {
+    fun devicePassword(id: String): String = store.devicePass(id)
+
+    fun saveDevice(d: Device, password: String) {
         devices = if (devices.any { it.id == d.id }) devices.map { if (it.id == d.id) d else it } else devices + d
         store.saveDevices(devices)
+        if (d.ownCreds) store.saveDevicePass(d.id, password) else store.deleteDevicePass(d.id)
     }
 
     fun deleteDevice(id: String) {
         devices = devices.filter { it.id != id }
         store.saveDevices(devices)
+        store.deleteDevicePass(id)
     }
 
     fun addGroup(name: String) {
@@ -96,6 +118,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         store.saveSettings(settings)
     }
 
+    // ---------- közös hitelesítési segéd ----------
+
+    private fun targets(): List<Device> =
+        devices.filter { selectedGroups.isEmpty() || it.group in selectedGroups }
+
+    /** Eszközönként a használandó (felhasználó, jelszó); hibaüzenet, ha valami hiányzik. */
+    private fun buildCreds(list: List<Device>): Pair<Map<String, Pair<String, String>>, String?> {
+        val map = HashMap<String, Pair<String, String>>()
+        for (d in list) {
+            if (d.ownCreds) {
+                if (d.user.isBlank()) return map to "A(z) ${d.name} egyedi felhasználóneve üres"
+                map[d.id] = d.user.trim() to store.devicePass(d.id)
+            } else {
+                if (user.isBlank()) return map to "Add meg az admin felhasználónevet"
+                map[d.id] = user.trim() to pass
+            }
+        }
+        return map to null
+    }
+
+    private fun persistCreds() {
+        if (remember) store.saveCreds(user, pass) else store.clearCreds()
+    }
+
     // ---------- keresés ----------
 
     fun search() {
@@ -104,30 +150,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             searchError = "Érvénytelen MAC cím (12 hexadecimális jegy kell, bármilyen elválasztóval)"
             return
         }
-        val targets = devices.filter { selectedGroups.isEmpty() || it.group in selectedGroups }
-        if (targets.isEmpty()) {
+        val list = targets()
+        if (list.isEmpty()) {
             searchError = "Nincs eszköz a kiválasztott telephelyen – vegyél fel eszközöket az Eszközök fülön"
             return
         }
-        if (user.isBlank()) {
-            searchError = "Add meg az admin felhasználónevet"
+        val (creds, err) = buildCreds(list)
+        if (err != null) {
+            searchError = err
             return
         }
-        if (remember) store.saveCreds(user, pass) else store.clearCreds()
+        persistCreds()
         searchError = null
         searching = true
         results = null
         searchedMac = mac
-        progress = 0 to targets.size
+        progress = 0 to list.size
         viewModelScope.launch {
             val res = try {
-                Searcher.search(targets, mac, user.trim(), pass, settings) { d, t -> progress = d to t }
+                Searcher.search(list, mac, creds, settings) { d, t -> progress = d to t }
             } catch (e: Exception) {
                 searchError = e.message ?: "Ismeretlen hiba"
                 null
             }
             if (res != null) {
                 results = res
+                addHistory(mac, summarize(res))
                 // ha az eszköz neve még csak az IP, vegyük át a switch saját nevét
                 var changed = false
                 devices = devices.map { dev ->
@@ -143,6 +191,67 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun summarize(res: List<DeviceResult>): String {
+        val ep = res.flatMap { r -> r.hits.filter { !it.uplink && !it.self }.map { r to it } }.firstOrNull()
+        if (ep != null) return "${ep.first.identity ?: ep.first.device.name} – ${ep.second.port}"
+        if (res.any { it.hits.isNotEmpty() }) return "csak uplinken látszik"
+        if (res.all { it.error != null }) return "nem volt elérhető eszköz"
+        return "nem található"
+    }
+
+    // ---------- előzmények ----------
+
+    private fun addHistory(mac: String, summary: String) {
+        val item = HistoryItem(UUID.randomUUID().toString(), mac, System.currentTimeMillis(), summary)
+        history = (listOf(item) + history.filter { it.mac != mac }).take(MAX_HISTORY)
+        store.saveHistory(history)
+    }
+
+    fun deleteHistory(id: String) {
+        history = history.filter { it.id != id }
+        store.saveHistory(history)
+    }
+
+    fun clearHistory() {
+        history = emptyList()
+        store.saveHistory(history)
+    }
+
+    // ---------- scan ----------
+
+    fun scan() {
+        val list = targets()
+        if (list.isEmpty()) {
+            scanError = "Nincs eszköz a kiválasztott telephelyen – vegyél fel eszközöket az Eszközök fülön"
+            return
+        }
+        val (creds, err) = buildCreds(list)
+        if (err != null) {
+            scanError = err
+            return
+        }
+        persistCreds()
+        scanError = null
+        scanning = true
+        scanProgress = 0 to list.size
+        viewModelScope.launch {
+            try {
+                val out = Searcher.scan(list, creds, settings) { d, t -> scanProgress = d to t }
+                scanHosts = out.hosts
+                scanTime = System.currentTimeMillis()
+                if (out.errors > 0) scanError = "${out.errors}/${out.total} switch nem volt elérhető"
+            } catch (e: Exception) {
+                scanError = e.message ?: "Ismeretlen hiba"
+            }
+            scanning = false
+        }
+    }
+
+    /** Scan-listából kiválasztott MAC a keresőmezőbe. */
+    fun pickMac(mac: String) {
+        macInput = MacUtil.pretty(mac)
+    }
+
     // ---------- felderítés ----------
 
     fun discoverMndp() {
@@ -151,7 +260,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         discoveryStatus = "MNDP felderítés…"
         viewModelScope.launch {
             val list = try {
-                withContext(Dispatchers.IO) { Mndp.scan(getApplication()) }
+                withContext(Dispatchers.IO) { Mndp.scan(getApplication<Application>()) }
             } catch (e: Exception) {
                 toast("Felderítési hiba: ${e.message}")
                 emptyList()
@@ -196,14 +305,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         found = null
     }
 
-    // ---------- export / import ----------
+    // ---------- export / import (az asztali verzióval kompatibilis, jelszó nélkül) ----------
 
     fun exportTo(uri: Uri) {
         try {
             getApplication<Application>().contentResolver.openOutputStream(uri)?.use {
                 it.write(store.exportJson(devices, groups, settings).toByteArray())
             }
-            toast("Exportálva (jelszó nélkül)")
+            toast("Exportálva (jelszavak nélkül)")
         } catch (e: Exception) {
             toast("Export sikertelen: ${e.message}")
         }
@@ -220,7 +329,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             store.saveDevices(devices)
             store.saveGroups(groups)
             store.saveSettings(settings)
-            toast("Importálva: ${devices.size} eszköz. A jelszót add meg újra a Keresés fülön.")
+            toast("Importálva: ${devices.size} eszköz. A jelszavakat add meg újra (közös: Keresés fül, egyedi: Eszközök fül).")
         } catch (e: Exception) {
             toast("Import sikertelen: ${e.message}")
         }
