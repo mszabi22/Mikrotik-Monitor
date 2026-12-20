@@ -71,8 +71,8 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-const val APP_VERSION = "1.0"
-const val GITHUB_URL = "https://github.com/mszabi22/android.Monitor"
+const val APP_VERSION = "1.1"
+const val GITHUB_URL = "https://github.com/mszabi22/Mikrotik-Monitor"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -673,7 +673,7 @@ fun SettingsScreen(vm: MainViewModel) {
         item { Text("Névjegy", fontWeight = FontWeight.Bold) }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("android.Monitor $APP_VERSION")
+                Text("Mikrotik Monitor $APP_VERSION")
                 Text("Mikrotik switch MAC-kereső és hálózati scan (RouterOS API + SwOS). Licenc: GPL-3.0", fontSize = 13.sp)
                 TextButton(onClick = { uri.openUri(GITHUB_URL) }) { Text("GitHub") }
             }

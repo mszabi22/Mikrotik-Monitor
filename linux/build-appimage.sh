@@ -1,19 +1,19 @@
 #!/bin/sh
-# AppImage építése: ./build-appimage.sh   (eredmény: android.Monitor-1.0-x86_64.AppImage)
+# AppImage építése: ./build-appimage.sh   (eredmény: Mikrotik-Monitor-<verzió>-x86_64.AppImage)
 set -e
 cd "$(dirname "$0")"
 VERSION="$(sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' monitor_core.py)"
 ARCH="${ARCH:-x86_64}"
-APPDIR="build/android.Monitor.AppDir"
-rm -rf build && mkdir -p "$APPDIR/usr/share/android.Monitor"
-cp monitor_core.py monitor_gtk.py hu.sleepy.monitor.svg hu.sleepy.monitor.png "$APPDIR/usr/share/android.Monitor/"
+APPDIR="build/MikrotikMonitor.AppDir"
+rm -rf build && mkdir -p "$APPDIR/usr/share/mikrotik-monitor"
+cp monitor_core.py monitor_gtk.py hu.sleepy.monitor.svg hu.sleepy.monitor.png "$APPDIR/usr/share/mikrotik-monitor/"
 cp AppRun "$APPDIR/AppRun" && chmod 755 "$APPDIR/AppRun"
 cp hu.sleepy.monitor.png "$APPDIR/hu.sleepy.monitor.png"
 cp hu.sleepy.monitor.png "$APPDIR/.DirIcon"
 cat > "$APPDIR/hu.sleepy.monitor.desktop" <<DESK
 [Desktop Entry]
 Type=Application
-Name=android.Monitor
+Name=Mikrotik Monitor
 GenericName=Mikrotik MAC kereső
 Comment=MAC cím keresése Mikrotik (RouterOS / SwOS) switcheken, hálózati scan
 Exec=AppRun
@@ -31,5 +31,5 @@ if [ ! -x "$TOOL" ]; then
     chmod +x appimagetool
     TOOL="./appimagetool"
 fi
-ARCH="$ARCH" APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" --no-appstream "$APPDIR" "android.Monitor-$VERSION-$ARCH.AppImage"
-echo "Kész: android.Monitor-$VERSION-$ARCH.AppImage"
+ARCH="$ARCH" APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" --no-appstream "$APPDIR" "Mikrotik-Monitor-$VERSION-$ARCH.AppImage"
+echo "Kész: Mikrotik-Monitor-$VERSION-$ARCH.AppImage"

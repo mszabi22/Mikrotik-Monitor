@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "android.Monitor"
+rootProject.name = "Mikrotik-Monitor"
 include(":app")

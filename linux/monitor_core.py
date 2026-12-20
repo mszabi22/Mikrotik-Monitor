@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""android.Monitor – közös logika az asztali (Linux) verzióhoz.
+"""Mikrotik Monitor – közös logika az asztali (Linux) verzióhoz.
 
 RouterOS API kliens, SwOS (HTTP Digest) kliens, MNDP és IP-tartomány felderítés,
 MAC keresés, hálózati scan, valamint a beállítások/előzmények/jelszavak tárolása.
@@ -14,6 +14,7 @@ import json
 import os
 import re
 import secrets as _secrets
+import shutil
 import socket
 import ssl
 import struct
@@ -24,10 +25,12 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, fields
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
-APP_NAME = "android.Monitor"
+APP_NAME = "Mikrotik Monitor"
+CONFIG_DIR = "mikrotik-monitor"
+LEGACY_CONFIG_DIR = "android.Monitor"  # 1.0-s verzió beállításai
 APP_ID = "hu.sleepy.monitor"
-APP_VERSION = "1.0"
-GITHUB_URL = "https://github.com/mszabi22/android.Monitor"
+APP_VERSION = "1.1"
+GITHUB_URL = "https://github.com/mszabi22/Mikrotik-Monitor"
 DEFAULT_GROUP = "Általános"
 MAX_HISTORY = 50
 
@@ -969,7 +972,14 @@ class HistoryItem:
 
 class ConfigStore:
     def __init__(self, directory: Optional[str] = None):
-        self.dir = directory or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), APP_NAME)
+        base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+        self.dir = directory or os.path.join(base, CONFIG_DIR)
+        legacy = os.path.join(base, LEGACY_CONFIG_DIR)
+        if directory is None and not os.path.exists(self.dir) and os.path.isdir(legacy):
+            try:  # a régi (android.Monitor) beállítások átvétele; az eredeti megmarad
+                shutil.copytree(legacy, self.dir)
+            except OSError:
+                pass
         os.makedirs(self.dir, exist_ok=True)
         self.path = os.path.join(self.dir, "config.json")
         self.devices: List[Device] = []

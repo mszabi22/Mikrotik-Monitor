@@ -94,7 +94,7 @@ class Store(private val ctx: Context) {
         val arr = JSONArray()
         devices.forEach { arr.put(it.toJson()) }
         return JSONObject()
-            .put("app", "android.Monitor")
+            .put("app", "Mikrotik Monitor")
             .put("version", 1)
             .put("devices", arr)
             .put("groups", JSONArray(groups))

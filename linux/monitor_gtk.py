@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""android.Monitor – Linux (GTK3) verzió. Mikrotik switch MAC-kereső és hálózati scan."""
+"""Mikrotik Monitor – Linux (GTK3) verzió. Mikrotik switch MAC-kereső és hálózati scan."""
 import os
 import shutil
 import subprocess
@@ -24,7 +24,8 @@ from gi.repository import GLib, Gtk, Pango  # noqa: E402
 
 DATA_HOME = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
 BIN_DIR = os.path.expanduser("~/.local/bin")
-TARGET = os.path.join(BIN_DIR, "android.Monitor.AppImage")
+TARGET = os.path.join(BIN_DIR, "mikrotik-monitor.AppImage")
+LEGACY_TARGET = os.path.join(BIN_DIR, "android.Monitor.AppImage")  # 1.0-s verzió
 DESKTOP = os.path.join(DATA_HOME, "applications", APP_ID + ".desktop")
 ICON_SVG = os.path.join(DATA_HOME, "icons", "hicolor", "scalable", "apps", APP_ID + ".svg")
 ICON_PNG = os.path.join(DATA_HOME, "icons", "hicolor", "256x256", "apps", APP_ID + ".png")
@@ -80,6 +81,10 @@ def install_self():
         return None
     try:
         os.makedirs(BIN_DIR, exist_ok=True)
+        try:
+            os.remove(LEGACY_TARGET)
+        except OSError:
+            pass
         if not running_installed:
             tmp = TARGET + ".tmp"
             shutil.copy2(appimage, tmp)
@@ -104,7 +109,7 @@ def install_self():
 
 def uninstall_self() -> str:
     removed = []
-    for p in (TARGET, DESKTOP, ICON_SVG, ICON_PNG):
+    for p in (TARGET, LEGACY_TARGET, DESKTOP, ICON_SVG, ICON_PNG):
         try:
             os.remove(p)
             removed.append(p)

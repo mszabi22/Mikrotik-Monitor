@@ -276,6 +276,21 @@ class CoreTests(unittest.TestCase):
         self.assertIn("SwOS", found["127.0.0.3"].info)
 
     # --- tároló
+    def test_legacy_config_migration(self):
+        with tempfile.TemporaryDirectory() as home:
+            old = os.path.join(home, "android.Monitor")
+            os.makedirs(old)
+            with open(os.path.join(old, "config.json"), "w") as f:
+                json.dump({"devices": [{"id": "1", "name": "x", "ip": "1.2.3.4"}], "groups": []}, f)
+            os.environ["XDG_CONFIG_HOME"] = home
+            try:
+                st = core.ConfigStore()
+            finally:
+                del os.environ["XDG_CONFIG_HOME"]
+            self.assertTrue(st.dir.endswith("mikrotik-monitor"))
+            self.assertEqual(st.devices[0].ip, "1.2.3.4")
+            self.assertTrue(os.path.exists(os.path.join(old, "config.json")))
+
     def test_store_and_import(self):
         with tempfile.TemporaryDirectory() as td:
             st = core.ConfigStore(td)

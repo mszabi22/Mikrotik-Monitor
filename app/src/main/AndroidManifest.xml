@@ -9,7 +9,7 @@
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
-        android:label="android.Monitor"
+        android:label="Mikrotik Monitor"
         android:supportsRtl="true"
         android:theme="@style/Theme.Monitor"
         android:usesCleartextTraffic="true">

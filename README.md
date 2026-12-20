@@ -1,8 +1,8 @@
-# android.Monitor
+# Mikrotik Monitor
 
 Mikrotik switchekhez készült eszköz: **Android alkalmazás** és **Linux (GTK3) asztali verzió AppImage-ben**. Megadsz egy MAC címet, a program végigmegy a mentett switcheken, és megmondja, melyik eszköz melyik portján látja. A **Scan** fül a hálózaton éppen online eszközöket listázza (MAC, IP, név), és egy koppintással/kattintással a MAC a keresőmezőbe kerül.
 
-Verzió: **1.0** · Licenc: GPL-3.0
+Verzió: **1.1** (korábbi neve: android.Monitor) · Licenc: GPL-3.0
 
 ## Funkciók
 
@@ -33,13 +33,13 @@ linux/              Linux verzió (Python 3 + GTK3)
 ## Linux (AppImage)
 
 ```
-chmod +x android.Monitor-1.0-x86_64.AppImage
-./android.Monitor-1.0-x86_64.AppImage
+chmod +x Mikrotik-Monitor-1.1-x86_64.AppImage
+./Mikrotik-Monitor-1.1-x86_64.AppImage
 ```
 
-**Első indításkor települ a rendszerre**: átmásolja magát a `~/.local/bin/android.Monitor.AppImage` helyre, és létrehozza az alkalmazásmenü-indítót és az ikont (`~/.local/share/applications`, `~/.local/share/icons`). Ezután az eredeti fájl törölhető. Új verziónál a következő indításkor frissíti magát. Eltávolítás: Beállítások fül → „Eltávolítás”, vagy `android.Monitor.AppImage --uninstall`. Telepítés nélküli futtatás: `MONITOR_NO_INSTALL=1` vagy `--no-install`.
+**Első indításkor települ a rendszerre**: átmásolja magát a `~/.local/bin/mikrotik-monitor.AppImage` helyre, és létrehozza az alkalmazásmenü-indítót és az ikont (`~/.local/share/applications`, `~/.local/share/icons`). Ezután az eredeti fájl törölhető. Új verziónál a következő indításkor frissíti magát; az 1.0-s (android.Monitor) telepítést és beállításokat átveszi. Eltávolítás: Beállítások fül → „Eltávolítás”, vagy `mikrotik-monitor.AppImage --uninstall`. Telepítés nélküli futtatás: `MONITOR_NO_INSTALL=1` vagy `--no-install`.
 
-Követelmény: a rendszer Python 3 és GTK3 csomagjai (Debian/Ubuntu: `sudo apt install python3-gi gir1.2-gtk-3.0`); az AppImage ezeket nem csomagolja be, így kicsi (~1 MB), és illeszkedik az asztali témához. Ha hiányoznak, az indító üzenetben megmondja. Jelszótár: libsecret (GNOME Keyring/KWallet), ennek hiányában 0600 jogú fájl a `~/.config/android.Monitor` alatt.
+Követelmény: a rendszer Python 3 és GTK3 csomagjai (Debian/Ubuntu: `sudo apt install python3-gi gir1.2-gtk-3.0`); az AppImage ezeket nem csomagolja be, így kicsi (~1 MB), és illeszkedik az asztali témához. Ha hiányoznak, az indító üzenetben megmondja. Jelszótár: libsecret (GNOME Keyring/KWallet), ennek hiányában 0600 jogú fájl a `~/.config/mikrotik-monitor` alatt.
 
 Építés: `linux/build-appimage.sh` (az appimagetool-t letölti).
 
@@ -50,6 +50,8 @@ Követelmény: a rendszer Python 3 és GTK3 csomagjai (Debian/Ubuntu: `sudo apt 
 3. APK: `app/build/outputs/apk/debug/app-debug.apk`
 
 Követelmények: Android 8.0+ (minSdk 26), JDK 17.
+
+**APK építése GitHubon**: a `.github/workflows/build.yml` minden pushnál legyártja a debug APK-t és az AppImage-et (Actions → Artifacts), `v*` címkénél (pl. `v1.1`) pedig a kiadáshoz is csatolja őket. A debug APK debug kulccsal van aláírva, közvetlenül telepíthető.
 
 ## VPN
 
