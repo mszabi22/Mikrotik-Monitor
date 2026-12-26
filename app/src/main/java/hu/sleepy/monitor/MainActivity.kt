@@ -71,7 +71,6 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-const val APP_VERSION = "1.1"
 const val GITHUB_URL = "https://github.com/mszabi22/Mikrotik-Monitor"
 
 class MainActivity : ComponentActivity() {
@@ -670,10 +669,31 @@ fun SettingsScreen(vm: MainViewModel) {
             Text("Jelszó nem kerül az exportba (a fájl az asztali verzióval is kompatibilis); importálás után add meg újra.", fontSize = 12.sp)
         }
         item { HorizontalDivider() }
+        item { Text("Alkalmazás frissítése", fontWeight = FontWeight.Bold) }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Telepített verzió: ${BuildConfig.VERSION_NAME}")
+                Button(onClick = { vm.checkUpdate() }, enabled = !vm.updateBusy) {
+                    Text(if (vm.updateBusy) "Folyamatban…" else "Frissítés keresése")
+                }
+                if (vm.updateStatus.isNotBlank()) Text(vm.updateStatus, fontSize = 13.sp)
+                vm.updateInfo?.let { info ->
+                    Text("Új verzió: ${info.version}", fontWeight = FontWeight.Medium)
+                    if (info.notes.isNotBlank()) {
+                        Text(info.notes.take(1500), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Button(onClick = { vm.installUpdate() }, enabled = !vm.updateBusy && info.apkUrl != null) {
+                        Text("Letöltés és telepítés")
+                    }
+                    if (info.apkUrl == null) Text("A kiadáshoz nincs APK csatolva.", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+        item { HorizontalDivider() }
         item { Text("Névjegy", fontWeight = FontWeight.Bold) }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Mikrotik Monitor $APP_VERSION")
+                Text("Mikrotik Monitor ${BuildConfig.VERSION_NAME}")
                 Text("Mikrotik switch MAC-kereső és hálózati scan (RouterOS API + SwOS). Licenc: GPL-3.0", fontSize = 13.sp)
                 TextButton(onClick = { uri.openUri(GITHUB_URL) }) { Text("GitHub") }
             }

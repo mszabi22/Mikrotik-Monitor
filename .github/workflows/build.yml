@@ -3,20 +3,48 @@ name: Build
 on:
   push:
     branches: [main, master]
-    tags: ['v*']
   pull_request:
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
   contents: write   # a kiadáshoz csatoláshoz kell
 
 jobs:
+  version:
+    name: Verzió beolvasása
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: ver
+        name: Verzió beolvasása a VERSION fájlból
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          [ -n "$VERSION" ] || { echo "A VERSION fájl üres"; exit 1; }
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          # Figyelmeztetések (nem állítják meg a buildet): a címke és a CHANGELOG legyen összhangban a VERSION fájllal
+          if [ "$EVENT" = "release" ] && [ "$TAG" != "v$VERSION" ]; then
+            echo "::warning title=Címke és VERSION::A Release címkéje ($TAG) nem egyezik a VERSION fájllal (v$VERSION). A fájlnevek a VERSION szerint készülnek."
+          fi
+          if ! grep -q "^## \[$VERSION\]" CHANGELOG.md; then
+            echo "::warning title=CHANGELOG::A CHANGELOG.md-ben nincs [$VERSION] bejegyzés."
+          fi
+
   android:
     name: Android APK
+    needs: version
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
@@ -25,42 +53,59 @@ jobs:
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKM" --licenses > /dev/null || true
           "$SDKM" "platforms;android-35" "build-tools;35.0.0"
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.9'
-      - name: APK építése (debug aláírással, telepíthető)
+      - name: APK építése (a tárolóban lévő stabil projekt-kulccsal aláírva, telepíthető)
         run: gradle assembleDebug --stacktrace
       - name: APK átnevezése
-        run: cp app/build/outputs/apk/debug/app-debug.apk Mikrotik-Monitor-1.1.apk
-      - uses: actions/upload-artifact@v4
+        run: cp app/build/outputs/apk/debug/app-debug.apk "Mikrotik-Monitor-${VERSION}.apk"
+      - uses: actions/upload-artifact@v7
         with:
           name: Mikrotik-Monitor-apk
-          path: Mikrotik-Monitor-1.1.apk
-      - name: Kiadáshoz csatolás (v* címke esetén)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: Mikrotik-Monitor-1.1.apk
+          path: Mikrotik-Monitor-*.apk
 
-  linux:
+  desktop:
     name: Linux AppImage
+    needs: version
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Függőségek és tesztek
+      - uses: actions/checkout@v7
+      - name: Függőségek (GTK3 kötés és Xvfb a teszteléshez)
         run: |
           sudo apt-get update
           sudo apt-get install -y python3-gi gir1.2-gtk-3.0 xvfb
-          python3 linux/tests/test_core.py
+      - name: Tesztek
+        run: python3 linux/tests/test_core.py
       - name: AppImage építése
         working-directory: linux
-        run: ./build-appimage.sh
-      - uses: actions/upload-artifact@v4
+        run: bash build-appimage.sh
+      - uses: actions/upload-artifact@v7
         with:
           name: Mikrotik-Monitor-appimage
           path: linux/Mikrotik-Monitor-*-x86_64.AppImage
-      - name: Kiadáshoz csatolás (v* címke esetén)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+
+  release:
+    name: Mellékletek feltöltése a Release-hez
+    if: github.event_name == 'release'
+    needs: [android, desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
         with:
-          files: linux/Mikrotik-Monitor-*-x86_64.AppImage
+          path: out
+          merge-multiple: true
+      - name: Ellenőrző összegek
+        working-directory: out
+        run: |
+          ls -l
+          sha256sum Mikrotik-Monitor-* > SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.event.release.tag_name }}
+          files: |
+            out/Mikrotik-Monitor-*.apk
+            out/Mikrotik-Monitor-*.AppImage
+            out/SHA256SUMS.txt

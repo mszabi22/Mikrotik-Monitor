@@ -1,7 +1,9 @@
 package hu.sleepy.monitor
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +68,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var discoveryStatus by mutableStateOf("")
         private set
     var found by mutableStateOf<List<Found>?>(null)
+
+    // alkalmazás frissítése
+    var updateStatus by mutableStateOf("")
+        private set
+    var updateInfo by mutableStateOf<ReleaseInfo?>(null)
+        private set
+    var updateBusy by mutableStateOf(false)
+        private set
 
     init {
         store.loadCreds()?.let {
@@ -303,6 +313,57 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         devices = devices + added
         store.saveDevices(devices)
         found = null
+    }
+
+    // ---------- alkalmazás frissítése (GitHub, legfrissebb kiadás) ----------
+
+    fun checkUpdate() {
+        if (updateBusy) return
+        updateBusy = true
+        updateInfo = null
+        updateStatus = "Keresés a GitHubon…"
+        viewModelScope.launch {
+            try {
+                val info = Updater.latest()
+                if (Updater.isNewer(info.version, BuildConfig.VERSION_NAME)) {
+                    updateInfo = info
+                    updateStatus = "Új verzió érhető el: ${info.version}"
+                } else {
+                    updateStatus = "Naprakész vagy (${BuildConfig.VERSION_NAME})."
+                }
+            } catch (e: Exception) {
+                updateStatus = "Nem sikerült: ${Searcher.friendly(e)}"
+            }
+            updateBusy = false
+        }
+    }
+
+    fun installUpdate() {
+        val info = updateInfo ?: return
+        if (updateBusy) return
+        val app = getApplication<Application>()
+        if (!app.packageManager.canRequestPackageInstalls()) {
+            updateStatus = "Engedélyezd az ismeretlen alkalmazások telepítését ennek az appnak, majd nyomd meg újra a gombot."
+            app.startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${app.packageName}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            return
+        }
+        updateBusy = true
+        viewModelScope.launch {
+            try {
+                updateStatus = "Letöltés…"
+                val apk = Updater.downloadApk(app, info) { d, t ->
+                    updateStatus = if (t > 0) "Letöltés: ${d * 100 / t}%" else "Letöltés…"
+                }
+                updateStatus = "Az ellenőrzött APK telepítése indul – a rendszer a régi verziót lecseréli."
+                app.startActivity(Updater.installIntent(app, apk))
+            } catch (e: Exception) {
+                updateStatus = "Sikertelen: ${Searcher.friendly(e)}"
+            }
+            updateBusy = false
+        }
     }
 
     // ---------- export / import (az asztali verzióval kompatibilis, jelszó nélkül) ----------

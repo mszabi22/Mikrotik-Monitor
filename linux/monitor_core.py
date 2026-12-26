@@ -20,6 +20,8 @@ import ssl
 import struct
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, fields
@@ -29,7 +31,24 @@ APP_NAME = "Mikrotik Monitor"
 CONFIG_DIR = "mikrotik-monitor"
 LEGACY_CONFIG_DIR = "android.Monitor"  # 1.0-s verzió beállításai
 APP_ID = "hu.sleepy.monitor"
-APP_VERSION = "1.1"
+
+
+def _read_version() -> str:
+    """A verzió egyetlen forrása a VERSION fájl (a forrásfában a gyökérben, az AppImage-ben a program mellett)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for p in (os.path.join(here, "VERSION"), os.path.join(here, "..", "VERSION")):
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                v = f.read().strip()
+            if v:
+                return v
+        except OSError:
+            pass
+    return "0.0.0"
+
+
+APP_VERSION = _read_version()
+UPDATE_REPO = "mszabi22/Mikrotik-Monitor"
 GITHUB_URL = "https://github.com/mszabi22/Mikrotik-Monitor"
 DEFAULT_GROUP = "Általános"
 MAX_HISTORY = 50
@@ -885,6 +904,125 @@ def range_scan(ips: List[str], s: Settings, progress: Progress = None) -> List[F
 
     with ThreadPoolExecutor(max_workers=48) as ex:
         return [r for r in ex.map(one, ips) if r]
+
+
+# ----------------------------------------------------------------- alkalmazás frissítése (GitHub)
+
+@dataclass
+class ReleaseInfo:
+    tag: str
+    version: str
+    notes: str
+    html_url: str
+    assets: Dict[str, str]  # fájlnév -> letöltési URL
+
+    def appimage_name(self) -> Optional[str]:
+        return next((n for n in sorted(self.assets)
+                     if n.startswith("Mikrotik-Monitor-") and n.endswith(".AppImage") and "x86_64" in n), None)
+
+
+def parse_version(v: str) -> Tuple[int, ...]:
+    core = re.split(r"[-+]", v.strip().lstrip("vV"), maxsplit=1)[0]
+    return tuple(int(x) for x in re.findall(r"\d+", core)) or (0,)
+
+
+def is_newer(remote: str, local: str) -> bool:
+    a, b = parse_version(remote), parse_version(local)
+    n = max(len(a), len(b))
+    return a + (0,) * (n - len(a)) > b + (0,) * (n - len(b))
+
+
+def _api_url() -> str:
+    return os.environ.get("MONITOR_UPDATE_API") or f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
+
+
+def _open_url(url: str, timeout: float):
+    # éles használatban csak HTTPS; a teszteléshez a MONITOR_UPDATE_API felülbírálhatja
+    if not url.startswith("https://") and not os.environ.get("MONITOR_UPDATE_API"):
+        raise ApiError("A frissítés csak HTTPS címről tölthető le")
+    req = urllib.request.Request(url, headers={"User-Agent": f"Mikrotik-Monitor/{APP_VERSION}",
+                                               "Accept": "application/vnd.github+json"})
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def check_latest(timeout: float = 15) -> ReleaseInfo:
+    try:
+        with _open_url(_api_url(), timeout) as r:
+            data = json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise ApiError("Még nincs közzétett kiadás a GitHubon")
+        raise ApiError(f"GitHub hiba: HTTP {e.code}")
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise ApiError(f"A GitHub nem érhető el: {getattr(e, 'reason', e)}")
+    tag = data.get("tag_name", "")
+    assets = {a.get("name", ""): a.get("browser_download_url", "") for a in data.get("assets", []) if a.get("name")}
+    return ReleaseInfo(tag, tag.lstrip("vV"), data.get("body") or "", data.get("html_url", ""), assets)
+
+
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def expected_sum(sums_text: str, file_name: str) -> Optional[str]:
+    """A SHA256SUMS.txt ("<hash>  <fájlnév>" sorok) megadott fájlhoz tartozó összege."""
+    for line in sums_text.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and parts[1].lstrip("*").strip() == file_name:
+            return parts[0].lower()
+    return None
+
+
+def download_verified(info: ReleaseInfo, name: str, dest: str, progress: Progress = None, timeout: float = 30) -> str:
+    """Letölti a kiadás egy fájlját a SHA256SUMS.txt alapján ellenőrizve; hiba esetén nem hagy maga után fájlt."""
+    url = info.assets.get(name)
+    if not url:
+        raise ApiError(f"A kiadáshoz nincs csatolva: {name}")
+    sums_url = next((u for n, u in info.assets.items() if n.lower() == "sha256sums.txt"), None)
+    if not sums_url:
+        raise ApiError("A kiadáshoz nincs SHA256SUMS.txt csatolva – a letöltés ellenőrizhetetlen, ezért megszakítva")
+    try:
+        with _open_url(sums_url, timeout) as r:
+            expected = expected_sum(r.read().decode("utf-8", "replace"), name)
+    except (urllib.error.URLError, OSError) as e:
+        raise ApiError(f"Az ellenőrző összeg nem tölthető le: {getattr(e, 'reason', e)}")
+    if not expected:
+        raise ApiError(f"A SHA256SUMS.txt nem tartalmazza a(z) {name} összegét")
+    os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+    part = dest + ".part"
+    h = hashlib.sha256()
+    try:
+        with _open_url(url, timeout) as r, open(part, "wb") as f:
+            total = int(r.headers.get("Content-Length") or 0)
+            done = 0
+            while True:
+                chunk = r.read(65536)
+                if not chunk:
+                    break
+                f.write(chunk)
+                h.update(chunk)
+                done += len(chunk)
+                if progress:
+                    progress(done, total)
+    except (urllib.error.URLError, OSError) as e:
+        _silent_remove(part)
+        raise ApiError(f"Letöltési hiba: {getattr(e, 'reason', e)}")
+    if h.hexdigest().lower() != expected:
+        _silent_remove(part)
+        raise ApiError("Az SHA-256 összeg nem egyezik – a letöltés sérült vagy nem hiteles, ezért nem telepítem")
+    os.replace(part, dest)
+    return dest
+
+
+def _silent_remove(p: str):
+    try:
+        os.remove(p)
+    except OSError:
+        pass
 
 
 # ----------------------------------------------------------------- tárolás

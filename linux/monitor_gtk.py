@@ -31,7 +31,7 @@ ICON_SVG = os.path.join(DATA_HOME, "icons", "hicolor", "scalable", "apps", APP_I
 ICON_PNG = os.path.join(DATA_HOME, "icons", "hicolor", "256x256", "apps", APP_ID + ".png")
 
 
-def desktop_text(exec_path: str) -> str:
+def desktop_text(exec_path: str, version: str = APP_VERSION) -> str:
     return (
         "[Desktop Entry]\n"
         "Type=Application\n"
@@ -43,7 +43,7 @@ def desktop_text(exec_path: str) -> str:
         "Terminal=false\n"
         "Categories=Network;Monitor;\n"
         f"StartupWMClass={APP_ID}\n"
-        f"X-AppImage-Version={APP_VERSION}\n"
+        f"X-AppImage-Version={version}\n"
     )
 
 
@@ -67,6 +67,30 @@ def _refresh_caches():
             pass
 
 
+def _install_from(src: str, version: str):
+    """A megadott AppImage-et a felhasználó rendszerére telepíti (a korábbi telepített példányt lecseréli)."""
+    os.makedirs(BIN_DIR, exist_ok=True)
+    try:
+        os.remove(LEGACY_TARGET)
+    except OSError:
+        pass
+    if os.path.realpath(src) != os.path.realpath(TARGET):
+        tmp = TARGET + ".tmp"
+        shutil.copy2(src, tmp)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, TARGET)  # atomi csere: a futó példány is zavartalanul folytathatja
+    for d in (os.path.dirname(DESKTOP), os.path.dirname(ICON_SVG), os.path.dirname(ICON_PNG)):
+        os.makedirs(d, exist_ok=True)
+    for name, dst in ((APP_ID + ".svg", ICON_SVG), (APP_ID + ".png", ICON_PNG)):
+        p = os.path.join(HERE, name)
+        if os.path.exists(p):
+            shutil.copy2(p, dst)
+    with open(DESKTOP, "w", encoding="utf-8") as f:
+        f.write(desktop_text(TARGET, version))
+    os.chmod(DESKTOP, 0o755)
+    _refresh_caches()
+
+
 def install_self():
     """AppImage-ként indítva, első alkalommal (vagy új verziónál) a felhasználó rendszerére telepíti magát.
     Üzenetet ad vissza, ha történt telepítés; None, ha nem."""
@@ -80,29 +104,10 @@ def install_self():
     if not running_installed and installed_version() == APP_VERSION and os.path.exists(TARGET):
         return None
     try:
-        os.makedirs(BIN_DIR, exist_ok=True)
-        try:
-            os.remove(LEGACY_TARGET)
-        except OSError:
-            pass
-        if not running_installed:
-            tmp = TARGET + ".tmp"
-            shutil.copy2(appimage, tmp)
-            os.chmod(tmp, 0o755)
-            os.replace(tmp, TARGET)
-        for d in (os.path.dirname(DESKTOP), os.path.dirname(ICON_SVG), os.path.dirname(ICON_PNG)):
-            os.makedirs(d, exist_ok=True)
-        for src, dst in ((APP_ID + ".svg", ICON_SVG), (APP_ID + ".png", ICON_PNG)):
-            p = os.path.join(HERE, src)
-            if os.path.exists(p):
-                shutil.copy2(p, dst)
-        with open(DESKTOP, "w", encoding="utf-8") as f:
-            f.write(desktop_text(TARGET))
-        os.chmod(DESKTOP, 0o755)
-        _refresh_caches()
+        _install_from(appimage, APP_VERSION)
     except Exception as e:  # noqa
         return f"A telepítés nem sikerült: {e}\nAz alkalmazás ettől még használható."
-    return (f"Az {APP_NAME} települt a rendszerre.\n\n"
+    return (f"A {APP_NAME} települt a rendszerre.\n\n"
             f"Program: {TARGET}\nIndító: alkalmazásmenü → {APP_NAME}\n\n"
             "Az eredeti fájlt ezután törölheted.")
 
@@ -923,6 +928,15 @@ class MainWindow(Gtk.Window):
         box.pack_start(hb, False, False, 0)
         box.pack_start(make_label("Jelszó nem kerül az exportba; a fájl az Android verzióval is kompatibilis. Importálás után add meg újra a jelszavakat.", dim=True), False, False, 0)
 
+        box.pack_start(make_label("<b>Alkalmazás frissítése</b>", markup=True), False, False, 6)
+        box.pack_start(make_label(f"Telepített verzió: {APP_VERSION}"), False, False, 0)
+        self.upd_btn = Gtk.Button(label="Frissítés keresése")
+        self.upd_btn.set_halign(Gtk.Align.START)
+        self.upd_btn.connect("clicked", self.on_check_update)
+        box.pack_start(self.upd_btn, False, False, 0)
+        self.upd_status = make_label(dim=True)
+        box.pack_start(self.upd_status, False, False, 0)
+
         box.pack_start(make_label("<b>Névjegy</b>", markup=True), False, False, 6)
         box.pack_start(make_label(f"{APP_NAME} {APP_VERSION}"), False, False, 0)
         box.pack_start(make_label("Mikrotik switch MAC-kereső és hálózati scan (RouterOS API + SwOS). Licenc: GPL-3.0"), False, False, 0)
@@ -966,6 +980,96 @@ class MainWindow(Gtk.Window):
             except Exception as e:  # noqa
                 message(self, f"Import sikertelen: {e}", Gtk.MessageType.ERROR)
         dlg.destroy()
+
+    # --- alkalmazás frissítése
+
+    def _upd(self, text):
+        self.upd_status.set_text(text)
+
+    def on_check_update(self, *_):
+        if self.busy:
+            return
+        self.busy = True
+        self.upd_btn.set_sensitive(False)
+        self._upd("Keresés a GitHubon…")
+
+        def done(info, e):
+            self.busy = False
+            self.upd_btn.set_sensitive(True)
+            if e:
+                self._upd("Nem sikerült: " + core.friendly(e))
+            elif not core.is_newer(info.version, APP_VERSION):
+                self._upd(f"Naprakész vagy ({APP_VERSION}).")
+            else:
+                self._upd(f"Új verzió érhető el: {info.version}")
+                self.offer_update(info)
+        bg(core.check_latest, done)
+
+    def offer_update(self, info):
+        dlg = Gtk.Dialog(title="Új verzió érhető el", transient_for=self, modal=True)
+        dlg.add_button("Mégse", Gtk.ResponseType.CANCEL)
+        dlg.add_button("Letöltés és telepítés", Gtk.ResponseType.OK)
+        dlg.set_default_size(520, 360)
+        area = pad(dlg.get_content_area(), 10)
+        area.pack_start(make_label(f"<b>{esc(APP_NAME)} {esc(info.version)}</b>  (telepített: {esc(APP_VERSION)})", markup=True), False, False, 0)
+        tv = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD, cursor_visible=False)
+        tv.get_buffer().set_text(info.notes.strip() or "(A kiadáshoz nincs leírás.)")
+        sw = Gtk.ScrolledWindow()
+        sw.set_shadow_type(Gtk.ShadowType.IN)
+        sw.add(tv)
+        area.pack_start(sw, True, True, 6)
+        area.pack_start(make_label("A letöltést a program a SHA256SUMS.txt alapján ellenőrzi, majd lecseréli a régi verziót és újraindul.", dim=True), False, False, 0)
+        dlg.show_all()
+        ok = dlg.run() == Gtk.ResponseType.OK
+        dlg.destroy()
+        if ok:
+            self.do_update(info)
+
+    def do_update(self, info):
+        name = info.appimage_name()
+        if not name:
+            self._upd("A kiadáshoz nincs x86_64 AppImage csatolva.")
+            return
+        cache = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "mikrotik-monitor", "update")
+        dest = os.path.join(cache, name)
+        self.busy = True
+        self.upd_btn.set_sensitive(False)
+        self._upd("Letöltés…")
+
+        def progress(d, t):
+            idle(self._upd, f"Letöltés: {d * 100 // t}%" if t else "Letöltés…")
+
+        def done(path, e):
+            self.busy = False
+            self.upd_btn.set_sensitive(True)
+            if e:
+                self._upd("Sikertelen: " + core.friendly(e))
+            else:
+                self.finish_update(path, info.version)
+        bg(lambda: core.download_verified(info, name, dest, progress), done)
+
+    def finish_update(self, path, version):
+        if os.environ.get("APPIMAGE"):
+            try:
+                _install_from(path, version)
+                os.remove(path)
+            except Exception as e:  # noqa
+                self._upd(f"A telepítés nem sikerült: {e}")
+                return
+            self._upd(f"Frissítve: {version}. Újraindítás…")
+            message(self, f"Frissítve a {version} verzióra – a régi verzió lecserélve. Az alkalmazás most újraindul.")
+            try:
+                os.execv(TARGET, [TARGET])
+            except OSError as e:
+                self._upd(f"Az újraindítás nem sikerült ({e}); indítsd el újra kézzel.")
+        else:
+            dl = os.path.expanduser("~/Downloads")
+            os.makedirs(dl, exist_ok=True)
+            dst = os.path.join(dl, os.path.basename(path))
+            shutil.move(path, dst)
+            os.chmod(dst, 0o755)
+            self._upd(f"Letöltve és ellenőrizve: {dst}")
+            message(self, f"A program nem AppImage-ből fut, ezért nem telepítettem.\nAz ellenőrzött új verzió itt van:\n{dst}")
 
     def on_uninstall(self, *_):
         dlg = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,

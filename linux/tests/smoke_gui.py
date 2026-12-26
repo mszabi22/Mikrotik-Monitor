@@ -3,7 +3,11 @@
 import os, sys, tempfile, time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
+_HOME = tempfile.mkdtemp()
+os.environ["HOME"] = _HOME          # a telepítési útvonalak az import pillanatában számolódnak
+os.environ.pop("XDG_DATA_HOME", None); os.environ.pop("XDG_CACHE_HOME", None)
 import test_core as tc
+from mock_github import MockGithub
 tc.CoreTests.setUpClass()
 import monitor_core as core
 import monitor_gtk as app
@@ -74,4 +78,38 @@ win.nb.set_current_page(2)
 shot("3_eszkozok")
 win.nb.set_current_page(3)
 shot("4_beallitasok")
+
+# ---- alkalmazás frissítése (hamis GitHub-bal), a felugró ablakokat automatikusan jóváhagyjuk
+from gi.repository import GLib
+m = MockGithub(version="9.9.9").start()
+os.environ["MONITOR_UPDATE_API"] = m.api
+def autoanswer():
+    for w in Gtk.Window.list_toplevels():
+        if isinstance(w, Gtk.Dialog) and w.get_visible():
+            w.response(Gtk.ResponseType.OK)
+    return True
+GLib.timeout_add(250, autoanswer)
+win.nb.set_current_page(3)
+win.on_check_update()
+assert pump(lambda: not win.busy and "Letöltve és ellenőrizve" in win.upd_status.get_text(), 30), win.upd_status.get_text()
+dl = os.path.join(_HOME, "Downloads", m.name)
+assert open(dl, "rb").read() == m.payload and os.access(dl, os.X_OK)
+print("frissítés (nem AppImage): letöltve és ellenőrizve ->", dl)
+
+# telepítés: egy régi telepített példányt le kell cserélnie
+os.makedirs(app.BIN_DIR, exist_ok=True)
+open(app.TARGET, "wb").write(b"old")
+os.environ["APPIMAGE"] = "/nem/letezo/regi.AppImage"
+calls = []
+app.os.execv = lambda *a: calls.append(a)
+import shutil
+shutil.copy(dl, dl + ".2")
+win.finish_update(dl + ".2", "9.9.9")
+assert open(app.TARGET, "rb").read() == m.payload, "a régi telepített verzió nem cserélődött le"
+assert os.access(app.TARGET, os.X_OK) and calls and calls[0][0] == app.TARGET, calls
+assert app.installed_version() == "9.9.9", app.installed_version()
+print("frissítés (AppImage): régi példány lecserélve, desktop-verzió:", app.installed_version(), ", újraindítás ->", calls[0][0])
+
+win.nb.get_nth_page(3).get_vadjustment().set_value(10000)
+shot("5_frissites")
 print("SMOKE OK")

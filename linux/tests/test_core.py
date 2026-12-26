@@ -14,6 +14,7 @@ from socketserver import ThreadingMixIn
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import monitor_core as core  # noqa: E402
+from mock_github import MockGithub  # noqa: E402
 
 API_PORT, HTTP_PORT = 18728, 18080
 ROS_IP, SWOS_IP = "127.0.0.2", "127.0.0.3"
@@ -274,6 +275,62 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(set(found), {"127.0.0.2", "127.0.0.3"})  # a harmadik cím (127.0.0.9) nem válaszol
         self.assertIn("RouterOS", found["127.0.0.2"].info)
         self.assertIn("SwOS", found["127.0.0.3"].info)
+
+    # --- frissítés (GitHub)
+    def test_version_file_is_single_source(self):
+        root = os.path.join(os.path.dirname(__file__), "..", "..", "VERSION")
+        with open(root) as f:
+            self.assertEqual(core.APP_VERSION, f.read().strip())
+
+    def test_version_compare(self):
+        self.assertTrue(core.is_newer("1.10.0", "1.9.9"))
+        self.assertTrue(core.is_newer("v1.2.1", "1.2.0"))
+        self.assertFalse(core.is_newer("v1.2.0", "1.2.0"))
+        self.assertFalse(core.is_newer("1.1.9", "1.2.0"))
+        self.assertTrue(core.is_newer("2.0", "1.9.9"))
+        self.assertEqual(core.expected_sum("abc  a.apk\nDEF *b.AppImage\n", "b.AppImage"), "def")
+
+    def _with_mock(self, **kw):
+        m = MockGithub(**kw).start()
+        os.environ["MONITOR_UPDATE_API"] = m.api
+        self.addCleanup(lambda: (os.environ.pop("MONITOR_UPDATE_API", None), m.stop()))
+        return m
+
+    def test_update_check_and_verified_download(self):
+        m = self._with_mock()
+        info = core.check_latest()
+        self.assertEqual(info.version, "9.9.9")
+        self.assertTrue(core.is_newer(info.version, core.APP_VERSION))
+        self.assertEqual(info.appimage_name(), m.name)
+        with tempfile.TemporaryDirectory() as td:
+            seen = []
+            dest = core.download_verified(info, m.name, os.path.join(td, m.name), lambda d, t: seen.append((d, t)))
+            self.assertEqual(open(dest, "rb").read(), m.payload)
+            self.assertTrue(seen and seen[-1][0] == len(m.payload))
+            self.assertEqual(os.listdir(td), [m.name])  # nem marad .part fájl
+
+    def test_update_rejects_tampered_or_unverifiable(self):
+        m = self._with_mock(tamper=True)
+        info = core.check_latest()
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(core.ApiError) as c:
+                core.download_verified(info, m.name, os.path.join(td, m.name))
+            self.assertIn("nem egyezik", str(c.exception))
+            self.assertEqual(os.listdir(td), [])
+        m2 = self._with_mock(with_sums=False)
+        info = core.check_latest()
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(core.ApiError) as c:
+                core.download_verified(info, m2.name, os.path.join(td, m2.name))
+            self.assertIn("SHA256SUMS", str(c.exception))
+
+    def test_update_no_release(self):
+        os.environ["MONITOR_UPDATE_API"] = "http://127.0.0.1:1/nincs"
+        try:
+            with self.assertRaises(core.ApiError):
+                core.check_latest(timeout=2)
+        finally:
+            del os.environ["MONITOR_UPDATE_API"]
 
     # --- tároló
     def test_legacy_config_migration(self):
